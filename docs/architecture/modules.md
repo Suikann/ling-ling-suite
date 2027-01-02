@@ -95,7 +95,7 @@
 | 聲部名稱換成全名、寫成中文或英文，一種樂器在這個社團歸哪個聲部組（新視窗） | `core/instrument_book.py` 的 `InstrumentBook`：存之前 `full`，寫出來 `writer` 或 `VoiceWords`，聲部組 `section_of`，國樂團還是西樂團 `orchestra_of`；哪種樂器以 `instrument_of` 的編號認，不比名稱；改它只經 `core/instrument_edits.py`。畫面拿 `VoiceEntry` 的 `name`、`section`，不自己拆名稱 |
 | 改樂器表：新增、改名、改人數、刪除、換位置、換聲部組、放上預設的（新視窗） | `core/voice_edits.py`，經 `CatalogCore` 的同名方法；預設的五套是 `core/preset_sheets.py`；人打的人數以 `typed_headcount` 讀 |
 | 用到的曲目、樂章刪掉之後叫什麼 | `core/catalog_gone_titles.py` 的 `with_gone_titles`：合併、復原與拿回來之後補上，編號照樣留著 |
-| 譜庫目錄裡一列屬於哪一列、用到哪一列 | `core/catalog_owners.py` 的 `owner_of`、`owners_of`、`uses_of`；復原、還有幾處沒送與移除曲目都照它，加指著別張工作表的欄要登記 |
+| 譜庫目錄裡一列屬於哪一列、用到哪一列 | `core/catalog_owners.py` 的 `owner_of`、`owners_of`、`uses_of`；復原、還有幾處沒送與移除曲目都照它，加指著別張工作表的欄要登記；新增的列主人空著的由 `require_owner` 擋下 |
 | 改曲目資訊的一欄：曲名、作曲、樂章、時長、版本名稱…（新視窗） | `CatalogCore.set_info`；哪一欄改哪些、什麼改不行在 `core/piece_edits.py`，填了什麼與節目單、華夏、檔名的預覽在 `core/piece_info.py`（`CatalogView.info`）。樂章的編號怎麼讀、怎麼寫在 `core/movement_names.py` |
 | 譜庫的一份譜叫什麼，與檔名格式這項社團設定（新視窗） | `core/file_name_format.py` 的 `name_file`；讀寫設定在 `core/club_settings.py`（`CatalogCore.set_file_format`）。Drive 上的資料夾與每一份現在該叫什麼在 `core/catalog_drive_names.py`，跟著改在 `core/catalog_renames.py` 與 `services/catalog_renames.py`，操作不必管 |
 | Drive 上的一個檔、資料夾是不是這個譜庫的，能不能丟、改內容、改名、搬 | `services/library_files.py` 的 `LibraryFiles`：「樂譜」底下的才是，其他的是人自己的。譜庫核心要動 Drive 一律經 `act`，或 `CatalogService.in_one_go` 裡用 `file`、`holds` 問過就動 |
@@ -164,7 +164,7 @@
 - 共用 fixture：
   - `tests/path_spellings.py`：同一路徑的不同寫法（大小寫、相對路徑、多餘分隔符），測路徑比對
   - `tests/failing_writes.py`：寫到（原子寫入或附加）指定檔案就失敗的 `FailingWrites`，做到第幾步就當掉、把寫到一半的留在磁碟上的 `CrashingWrites`，放到這麼大就滿了的 `FullDisk`，抄檔時別的程式也在動的 `Meanwhile`，與抄檔時停住的 `SlowCopies`，都是 `FileService`，注入給要測寫入失敗的服務
-  - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）、接著假 Google 的 `GoogleCoreTestCase`（`computer` 是一台電腦，不同名稱就是另一台）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py`、每一種請求失敗在 `tests/test_catalog_core_google.py`、做到一半換譜庫與重新登入等指定先後的在 `tests/test_catalog_core_turns.py`、少了工作表或欄的在 `tests/test_catalog_core_columns.py`、送到 Google 的（每一個請求失敗、每一步當掉、兩台電腦）在 `tests/test_catalog_core_sending.py`、曾經無聲弄丟過資料的每一種在 `tests/test_catalog_core_safety.py`、換掉與刪掉再找回來的在 `tests/test_catalog_thrown.py`、清譜檔的在 `tests/test_catalog_cleaning.py`、兩台電腦亂做很多輪的在 `tests/test_catalog_core_random.py`（改了送出、上傳或合併的規則後在本機多跑幾千輪，用法在檔頭）、演出頁與泠靈輪流改、每一步跟另外算好的樣子比的在 `tests/test_concerts_sheet_random.py`（改了演出的規則後也多跑）測，主視窗只走完整的一輪
+  - `tests/catalog_core_case.py`：譜庫核心的 `CoreTestCase`（臨時資料夾裡的譜庫，`open` 再呼叫一次就是關掉再開）、接著假 Google 的 `GoogleCoreTestCase`（`computer` 是一台電腦，不同名稱就是另一台）與放著合成譜的資料夾 `score_folder`；情況多的、當掉的在 `tests/test_catalog_core.py`、每一種請求失敗在 `tests/test_catalog_core_google.py`、做到一半換譜庫與重新登入等指定先後的在 `tests/test_catalog_core_turns.py`、換掉之後什麼都不寫的在 `tests/test_catalog_core_closed.py`、少了工作表或欄的在 `tests/test_catalog_core_columns.py`、送到 Google 的（每一個請求失敗、每一步當掉、兩台電腦）在 `tests/test_catalog_core_sending.py`、曾經無聲弄丟過資料的每一種在 `tests/test_catalog_core_safety.py`、換掉與刪掉再找回來的在 `tests/test_catalog_thrown.py`、清譜檔的在 `tests/test_catalog_cleaning.py`、兩台電腦亂做很多輪的在 `tests/test_catalog_core_random.py`（改了送出、上傳或合併的規則後在本機多跑幾千輪，用法在檔頭）、演出頁與泠靈輪流改、每一步跟另外算好的樣子比的在 `tests/test_concerts_sheet_random.py`（改了演出的規則後也多跑）測，主視窗只走完整的一輪
   - `tests/manual_jobs.py`：`ManualJobs`，時鐘與背景工作的替身：`step` 做下一件、`finish` 排著的都做完、`advance` 過幾秒
   - `tests/catalog_core_case.py` 的 `OwnClocksCase`：每台電腦各有自己的 `ManualJobs`，一台做到一半（到了 Drive、試算表還沒寫）另一台已經讀到、又改了；亂做一通的是 `tests/test_catalog_own_clocks_random.py`
   - `tests/fake_account.py`：`FakeAccount`，一個譜庫帳號：真的登入服務配替身的權杖端點、安全儲存與瀏覽器，登入之後接的是假 Google
