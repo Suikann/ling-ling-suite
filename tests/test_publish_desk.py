@@ -19,6 +19,7 @@ from core.piece_info import InfoField
 from core.publish_contents import Change, PublishState
 from core.publish_log import PublishAction, PublishRecord
 from core.publish_state import CountChoice, KeptCount
+from core.score_moves import planned_moves
 from core.score_turns import TURN_LEFT
 from services.file_service import FileService
 from services.huaxia_account import HuaXiaAccount
@@ -338,6 +339,20 @@ class TestWhatChanged(PublishDeskCase):
         self.assertEqual(self.changes(), {Change.REPLACED: ("梆笛",), Change.MORE: ("琵琶",), Change.UNUSED: ("二胡",)})
         self.assertEqual([row.is_due for row in self.desk.sheet(self.concert_id).rows], [True, False])
         self.assertEqual(self.states(self.concert_id), [PublishState.CHANGED, PublishState.SENT])
+
+
+    def test_a_score_moved_to_another_piece_goes_there_when_sent_again(self):
+        """發過之後把二胡的譜移到另一首：原本那首少了、那首多了，再發之後華夏上兩首都對；總譜與別的聲部不動"""
+        view = self.core.view
+        here, there = (view.piece(piece_id).place for piece_id in (self.chunfeng, self.moli))
+        part_id = self.voice(self.chunfeng, "二胡").part_id
+        self.core.move_scores(here, there, planned_moves(view.at(here), view.at(there), [part_id], view.book))
+        differences = [dict(row.difference.changes) for row in self.desk.sheet(self.concert_id).rows]
+        self.assertEqual(differences, [{Change.TAKEN: ("二胡",)}, {Change.MORE: ("二胡",)}])
+        self.publish(self.concert_id)
+        self.assertEqual(self.there("望春風"), [[("總譜", "", 1), ("梆笛", "2", 1), ("二胡", "6-8", 0)]])
+        self.assertEqual(self.there("茉莉花"), [[("總譜", "", 0), ("琵琶", "1", 1), ("二胡", "6-8", 1)]])
+        self.assertEqual(self.states(self.concert_id), [PublishState.SENT] * 2)
 
     def test_only_what_changed_is_sent(self):
         self.put_new_score("梆笛")
