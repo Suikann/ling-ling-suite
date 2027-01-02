@@ -84,10 +84,12 @@ from core.catalog_trouble import Trouble, TroubleKind
 from core.catalog_twins import with_new_twins
 from core.catalog_undo import Reverted, joined, reverted, step_between, with_followed, with_merged_composers, with_places
 from core.catalog_unread import Cell, Seen, changed_since, still_listed, with_edit
-from core.catalog_unsent import Outgoing, acknowledged, outgoing, settled, unsent_places, with_fingerprints, without_unseen, written
+from core.catalog_unsent import (
+    Outgoing, acknowledged, outgoing, settled, unsent_places, with_fingerprints, without_unseen, written, written_again,
+)
 from core.catalog_unsent_scores import (
-    held_parts, outdated_fingerprints, replaced_contents, still_wanted, unmarked_parts, wanted_uploads, with_changes, with_kept_scores,
-    with_merged, without_ours,
+    held_parts, outdated_fingerprints, replaced_contents, still_wanted, unmarked_parts, untold_parts, wanted_uploads, with_changes,
+    with_kept_scores, with_merged, with_told, with_untold, without_ours,
 )
 from core.catalog_view import CatalogView
 from core.club_settings import retype_setting, set_file_format, set_voice_language
@@ -221,6 +223,7 @@ class _Delivery:
     found: Reconciled
     out: Outgoing
     tabs: Mapping[str, str]
+    untold: Mapping[str, str] = MappingProxyType({})  # 要再寫一次讓別台看到的（core/catalog_unsent_scores.py 的 untold_parts）
 
 
 def _listen(listeners: List[Callable[[], None]], listener: Callable[[], None]) -> Callable[[], None]:
@@ -1264,6 +1267,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         if self._wanted is None or not same_scores(self._wanted.rows, state.rows):
             self._wanted = _Wanted(state.rows, wanted_scores(state, self._wanted.scores if self._wanted else ()))
         sheet = unsent_places(self._base_rows, state.rows, state.conflicts, held_parts(state), state.sent)
+        sheet |= {(SHEET_PARTS, part_id) for part_id in untold_parts(state)}
         uploads, tasks, unseen = wanted_uploads(state, self._base), bin_tasks(state, self._base), unseen_files(state)
         self._unsent = sheet | {(SHEET_PARTS, each.place.part_id) for each in (*uploads, *tasks) if each.place is not None}
         log = state.publishing.log
@@ -1520,13 +1524,15 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             # 合好之後登記的檔可能換成別台傳的那一個了：這台電腦的內容還沒放進去的，先不說它就在裡面
             held = held_parts(with_merged(self._state, found.both.rows, found.both.base, self._has_score, self._device))
             out = without_unseen(outgoing(found.both, found.remote, held), self._seen_files)
-            out = with_fingerprints(out, found.both.rows, self._outdated())
+            out, untold = with_fingerprints(out, found.both.rows, self._outdated()), untold_parts(self._state)
+            out, both = written_again(out, found.both, found.remote, untold, self._device)
+            found = replace(found, both=both)
             state = replace(self._with_composers_of(found), rows=found.rows, sent=out.sent)
             state = with_others_change(self._state, state, self._base_rows)  # 這台替同一個版本建的資料夾沒有算數的
             changed = self._keep_read(with_overwritten(state, remote, written(remote, out)), found.base) or self._view is not view
         if changed:
             self._tell()
-        return _Delivery(found, out, tabs)
+        return _Delivery(found, out, tabs, untold)
 
     @_after_turning
     def _sent(
@@ -1561,6 +1567,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
                     part_id: seen._replace(sheet=seen.drive) if told.get(part_id, {}).get("md5") == seen.drive else seen
                     for part_id, seen in self._on_drive.items()
                 })
+                state = with_told(state, step.untold)
                 done = settled(found.rows, state.rows, found.both, step.out, found.base, found.remote)
                 state = replace(
                     state, taken=with_taken(state.taken, state.rows, done.rows, found.base, found.remote, done.followed),
@@ -1661,6 +1668,7 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
         with self._lock:
             # 不再接著原本那個檔的（別台又換過了，另外傳一個），沒有人要的話也要丟
             state = with_others_change(self._state, change(self._state), self._base_rows)
+            state = with_untold(self._state, state, self._base_rows, self._now().isoformat(timespec="seconds"))
             if not turn.is_current or state == self._state:
                 return
             known, before = state.known_on_drive, self._state.known_on_drive

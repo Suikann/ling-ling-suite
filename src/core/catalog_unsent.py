@@ -14,7 +14,7 @@
 """
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import AbstractSet, Dict, FrozenSet, Mapping, Sequence, Set
+from typing import AbstractSet, Dict, FrozenSet, Mapping, Sequence, Set, Tuple
 
 from core.catalog_conflicts import Conflict, Place, undecided
 from core.catalog_constants import (
@@ -110,6 +110,30 @@ def with_fingerprints(out: Outgoing, rows: Rows, contents: Mapping[str, str]) ->
         if part_id in parts and parts[part_id]["md5"] == md5:
             cells[part_id] = {**cells.get(part_id, {}), "md5": md5}
     return replace(out, cells={**out.cells, SHEET_PARTS: cells}) if cells else out
+
+
+def written_again(out: Outgoing, both: Merged, remote: Rows, untold: Mapping[str, str], device: str) -> Tuple[Outgoing, Merged]:
+    """連同要再寫一次的那幾份譜（core/catalog_unsent_scores.py 的 untold_parts）：內容指紋與什麼時候、在哪裡改的。時間一定不一樣，
+    別台才看得出試算表改過、重新讀
+
+    Args:
+        out: 原本要寫的
+        both: 合好的
+        remote: Google 上現在的
+        untold: 分譜 → 什麼時候換好的；Google 上這時已經是別的內容的不寫
+        device: 這台電腦的代號
+    """
+    parts, there = dict(both.rows[SHEET_PARTS]), remote[SHEET_PARTS]
+    cells = dict(out.cells.get(SHEET_PARTS, {}))
+    for part_id, at in untold.items():
+        part = parts.get(part_id)
+        if part is None or part_id not in there or any(part[key] != there[part_id][key] for key in ("drive_file_id", "md5")):
+            continue
+        parts[part_id] = {**part, **dict(zip(STAMPS, (at, device)))}
+        cells[part_id] = {**cells.get(part_id, {}), **{key: parts[part_id][key] for key in ("md5", *STAMPS)}}
+    if not untold:
+        return out, both
+    return replace(out, cells={**out.cells, SHEET_PARTS: cells}), replace(both, rows={**both.rows, SHEET_PARTS: parts})
 
 
 def without_unseen(out: Outgoing, seen: AbstractSet[str]) -> Outgoing:

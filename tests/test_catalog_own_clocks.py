@@ -1,0 +1,101 @@
+# -*- coding: utf-8 -*-
+"""
+好幾台電腦各走各的：一台的背景工作做到一半，另一台已經讀到、又改了
+
+其他的測試兩台共用一個時鐘（tests/manual_jobs.py），一台到 Drive 了、試算表還沒寫的那幾秒別台都還沒讀到。這裡每台各有自己的
+（tests/catalog_core_case.py 的 OwnClocksCase），亂做一通的在 tests/test_catalog_own_clocks_random.py。
+"""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core.catalog_constants import SHEET_PARTS
+from core.catalog_status import StatusKind
+from core.piece_info import InfoField
+from tests.catalog_core_case import OwnClocksCase
+
+
+class TestPutBackOnDrive(OwnClocksCase):
+    """譜換到了 Drive、試算表還沒寫，又換回試算表寫的那一份：那段時間讀到的電腦也要跟著換回去"""
+
+    def setUp(self):
+        super().setUp()
+        self.here = self.started("這台")
+        self.piece = self.imported(self.here, self.folder("春江花月夜", "梆笛.pdf", "高胡.pdf"))
+        self.voice = self.piece.voices[1]
+        self.sync(self.here)
+        self.there = self.started("那台")
+        for core in (self.here, self.there):
+            core.watch()
+            self.later(core, 1800)
+
+    def scores(self) -> list:
+        """高胡的內容：兩台看到的、試算表寫的、Drive 上的"""
+        row = self.row_of(SHEET_PARTS, id=self.voice.part_id)
+        seen = [self.kept(core).rows[SHEET_PARTS].get(self.voice.part_id, {}).get("md5") for core in (self.here, self.there)]
+        return [*seen, row["md5"], self.google.drive.file(row["drive_file_id"]).md5]
+
+    def test_undoing_it_is_seen_by_one_that_opened_meanwhile(self):
+        theirs = self.replace_score(self.there, self.voice.part_id, self.score("那台的"))
+        self.clock(self.there).finish()
+        self.here = self.reopened(self.here)
+        self.here.watch()
+        self.assertEqual(self.scores()[0], theirs)
+        self.there.undo()
+        for core in (self.there, self.here, self.there):
+            self.later(core, 120)
+        self.assertEqual(self.scores(), [self.voice.md5] * 4)
+        self.assertEqual([core.status.kind for core in (self.here, self.there)], [StatusKind.COMPLETE] * 2)
+
+    def test_choosing_the_one_on_google_is_seen_by_the_others(self):
+        """那台換了譜、馬上刪掉整首，這台剛好改了曲名：那台選了照 Google 的，這台看過那台換上去的也換回來"""
+        self.here.set_info(self.piece.id, "", self.piece.edition_id, InfoField.TITLE, "春江")
+        self.clock(self.here).finish()
+        theirs = self.replace_score(self.there, self.voice.part_id, self.score("那台的"))
+        self.clock(self.there).finish()
+        self.there.remove_piece(self.piece.id)
+        self.later(self.here, 60)
+        self.later(self.there, 60)
+        self.later(self.here, 900)
+        self.assertEqual(self.scores()[0], theirs)
+        asked, = self.there.elsewhere.to_choose
+        self.there.choose(asked, 1)
+        for core in (self.there, self.here, self.there):
+            self.later(core, 120)
+        self.assertEqual(self.scores(), [self.voice.md5] * 4)
+        requests = self.google.sheets_requests
+        for core in (self.there, self.here) * 3:
+            self.later(core, 3600)
+        self.assertLessEqual(self.google.sheets_requests - requests, 4, "寫過一次就好，不會一直你寫我讀")
+
+    def test_the_sheet_says_what_is_on_drive_after_both_chose_the_one_on_google(self):
+        """第三台換到了 Drive、試算表還沒寫就刪掉整首，那台離線也換過：兩台先後都選照 Google 的，後選的把第三台那一份又放回 Drive。
+        沒有哪一台記得試算表那一格是自己蓋掉的，由放回去的那一台寫"""
+        third = self.started("第三台")
+        self.replace_score(self.there, self.voice.part_id, self.score("那台的"))
+        self.there.add_voice(self.piece.id, "", "中胡")  # 所以第三台刪整首時要先問
+        theirs = self.replace_score(third, self.voice.part_id, self.score("第三台的"))
+        self.clock(third).finish()
+        third.remove_piece(self.piece.id)
+        everyone = (self.here, self.there, third)
+        for core in everyone:
+            core.start()
+        self.sync(*everyone, *everyone, seconds=30)
+        for core in (third, self.there):  # 那台還沒讀到第三台換回去了
+            for asked in core.elsewhere.to_choose:
+                core.choose(asked, 1)
+                self.later(core, 30)
+        for core in everyone:
+            core.start()
+            self.later(core, 700)
+        self.assertEqual([core.status.kind for core in everyone], [StatusKind.COMPLETE] * 3)
+        self.assertEqual(self.scores(), [theirs] * 4)
+        for core in everyone:
+            self.assert_same_as_google(core)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -25,7 +25,7 @@ from core.catalog_drive_names import drive_names
 from core.catalog_models import DriveFile
 from core.catalog_renames import ours
 from core.catalog_rows import Row, Rows
-from core.catalog_scores import FILE_OWNER, KNOWN_FILE, REPLACED, ScorePlace, SeenContent, known_by_file, score_place
+from core.catalog_scores import FILE_OWNER, KNOWN_FILE, REPLACED, UNTOLD, ScorePlace, SeenContent, known_by_file, score_place
 from core.catalog_state import CatalogState
 from core.catalog_steps import Spot
 from core.drive_name_keys import file_key, piece_key
@@ -297,6 +297,8 @@ def still_known(
         if part_id.startswith((KNOWN_FILE, FILE_OWNER)):
             file_id = part_id.partition("/")[2]
             return file_id in now or file_id not in there and file_id not in thrown
+        if part_id.startswith(UNTOLD):
+            return part_id.removeprefix(UNTOLD) not in rows[SHEET_PARTS]  # 寫過了才拿掉（with_told）
         part_id = part_id.removeprefix(REPLACED)
         here, old = rows[SHEET_PARTS].get(part_id), base[SHEET_PARTS].get(part_id) if base is not None else None
         return here is not None and old is not None and all(here[key] == old[key] for key in ("drive_file_id", "md5"))
@@ -307,7 +309,7 @@ def replaced_contents(state: CatalogState) -> Dict[str, Set[str]]:
     """每一份分譜，這台電腦看過、接著換掉了的內容：試算表上又寫著它們的，是別台換上去的時候還沒寫、現在才寫的，比這台電腦的舊"""
     found: Dict[str, Set[str]] = {}
     for key, contents in state.known_on_drive.items():
-        if not key.startswith((KNOWN_FILE, FILE_OWNER)):
+        if not key.startswith((KNOWN_FILE, FILE_OWNER, UNTOLD)):
             found.setdefault(key.removeprefix(REPLACED), set()).update(contents)
     return found
 
@@ -403,6 +405,43 @@ def outdated_fingerprints(seen: Mapping[str, SeenContent], state: CatalogState) 
         if part_id in parts and parts[part_id]["md5"] == content.drive
         and (part_id, content.sheet, content.drive) in replaced
     }
+
+
+def with_untold(before: CatalogState, after: CatalogState, base: Rows, at: str) -> CatalogState:
+    """剛換到 Drive 的，試算表登記的跟這台電腦的已經一樣，不會再寫：記著，下一次送的時候再寫一次（untold_parts）
+
+    換上去、試算表還沒寫就又換回來的（復原、選了照 Google 的）就是這樣。中間那一份別台可能讀到了；看別處有沒有改只問試算表，一格都沒有
+    寫的話，它會一直停在沒有人要的那一份。選了照 Google 的、把別台換過的放回去時，試算表寫的內容指紋也可能還是更早的。
+
+    Args:
+        before: 傳好之前的
+        after: 傳好之後的
+        base: 上次同步時的樣子
+        at: 現在幾點（ISO 8601，帶時區）
+    """
+    parts, there = after.rows[SHEET_PARTS], base[SHEET_PARTS]
+    found = {
+        UNTOLD + part_id: [at] for part_id in before.uploads.keys() - after.uploads.keys()
+        if part_id in parts and part_id in there and after.known_on_drive.get(REPLACED + part_id)
+        and parts[part_id]["md5"] and all(parts[part_id][key] == there[part_id][key] for key in ("drive_file_id", "md5"))
+    }
+    return replace(after, known_on_drive={**after.known_on_drive, **found}) if found else after
+
+
+def untold_parts(state: CatalogState) -> Dict[str, str]:
+    """要再寫一次的分譜 → 什麼時候換好的（with_untold）；又在傳的、還沒選好的先不寫"""
+    unsettled, parts = undecided_rows(state.conflicts, SHEET_PARTS, "md5"), state.rows[SHEET_PARTS]
+    return {
+        part_id: at[0] for key, at in state.known_on_drive.items()
+        if key.startswith(UNTOLD) and (part_id := key.removeprefix(UNTOLD)) in parts and parts[part_id]["md5"]
+        and part_id not in state.uploads and part_id not in unsettled
+    }
+
+
+def with_told(state: CatalogState, told: Mapping[str, str]) -> CatalogState:
+    """這幾份寫過了（untold_parts 交出來的）；寫的時候又換了一次的留著"""
+    gone = {UNTOLD + part_id for part_id, at in told.items() if state.known_on_drive.get(UNTOLD + part_id) in ([at], (at,))}
+    return replace(state, known_on_drive={key: each for key, each in state.known_on_drive.items() if key not in gone}) if gone else state
 
 
 # --- 傳到哪裡了 ---

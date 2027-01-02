@@ -138,6 +138,8 @@ KNOWN_FILE = "file/"
 FILE_OWNER = "owner/"
 # 這台電腦換上去的已經到了 Drive，被它換掉的是哪些內容，在同一欄的鍵：後面接分譜的編號
 REPLACED = "replaced/"
+# 這台電腦換到了 Drive，試算表登記的跟這台電腦的卻已經一樣、不會再寫的，在同一欄的鍵：後面接分譜的編號，內容是什麼時候換好的
+UNTOLD = "untold/"
 
 
 def known_by_file(known: Mapping[str, Sequence[str]], part_id: str, file_id: str) -> Dict[str, Sequence[str]]:

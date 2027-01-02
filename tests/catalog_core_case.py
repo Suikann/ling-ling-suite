@@ -327,3 +327,58 @@ class GoogleCoreTestCase(CoreTestCase):
             else:
                 self.jobs.advance(1)
         self.fail(f"一直是 {core.status}")
+
+
+class OwnClocksCase(GoogleCoreTestCase):
+    """每台電腦各有自己的時鐘與背景工作：一台做到一半，別台已經做完"""
+
+    def setUp(self):
+        super().setUp()
+        self._clocks: Dict[str, ManualJobs] = {}  # 哪一台 → 它的背景工作
+        self._names: Dict[CatalogCore, str] = {}
+
+    def computer(self, name: str = "這台", files: Optional[FileService] = None) -> CatalogCore:
+        """同 GoogleCoreTestCase，背景工作是自己的，看別處有沒有改時先問試算表什麼時候改過"""
+        clock = self._clocks.setdefault(name, ManualJobs(max((each.now() for each in self._clocks.values()), default=self.jobs.now())))
+        core = self.opened(name, files, Remote(self.connect, clock, spreadsheet_id=self.released.spreadsheet))
+        self._names[core] = name
+        return core
+
+    def started(self, name: str = "這台", files: Optional[FileService] = None) -> CatalogCore:
+        """同 GoogleCoreTestCase"""
+        core = self.computer(name, files)
+        core.start()
+        self.later(core, 60)
+        return core
+
+    def reopened(self, core: CatalogCore) -> CatalogCore:
+        """一台關掉再開，讀完、抄完；關掉時還沒做的都不做了"""
+        name = self._names[core]
+        core.stop()
+        self._clocks[name] = ManualJobs(self._clocks[name].now())
+        again = self.computer(name)
+        again.start()
+        self.clock(again).finish()
+        return again
+
+    def clock(self, core: CatalogCore) -> ManualJobs:
+        """一台的時鐘與背景工作"""
+        return self._clocks[self._names[core]]
+
+    def later(self, core: CatalogCore, seconds: float) -> None:
+        """過 seconds 秒，這段時間只有這一台做事；別台的時鐘不會落在它後面"""
+        now = max(each.now() for each in self._clocks.values())
+        clock = self.clock(core)
+        clock.sleep(max((now - clock.now()).total_seconds(), 0))
+        clock.advance(seconds)
+
+    def sync(self, *cores: CatalogCore, seconds: float = 60) -> None:
+        """每一台依序看別處有沒有改，看完、也送完"""
+        for core in cores:
+            core.look()
+            self.later(core, seconds)
+
+    def score(self, name: str) -> str:
+        """使用者電腦上的一份譜"""
+        path = os.path.join(self.outside, f"{name}.pdf")
+        return path if os.path.exists(path) else numbered_pdf(path, name)
