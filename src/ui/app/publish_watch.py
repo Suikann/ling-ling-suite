@@ -93,6 +93,7 @@ class PublishWatch(QObject):
         kind = {
             Halt.OFFLINE.value: "offline", Halt.SIGNED_OUT.value: "sign_in", Halt.EXPIRED.value: "sign_in",
             Halt.NOT_OFFICER.value: "look", Halt.NO_FUNCTION.value: "look", Halt.WRONG_VERSION.value: "look",
+            Halt.ARCHIVED.value: "look",
             Halt.REJECTED.value: "refused",
         }.get(each.why, "stopped")
         go_on = (phrase("distribute.go_on" if each.left else "distribute.retry"), lambda: self._go_on(each.concert_id))

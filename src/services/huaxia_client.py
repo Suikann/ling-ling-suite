@@ -79,6 +79,10 @@ _SESSION_GONE_CODES = frozenset({
 })
 
 
+# 讀一首曲目要哪幾欄（HuaXiaPiece）
+_PIECE_COLUMNS = "id,title,composer,duration_min,ensemble,archived"
+
+
 class HuaXiaErrorKind(Enum):
     """HuaXia 請求失敗的類別"""
 
@@ -129,12 +133,14 @@ class HuaXiaPiece(NamedTuple):
         composer: 作曲家
         duration_min: 時長（分鐘）；沒填為 None
         ensemble: 合奏或絲竹
+        archived: 封存了，網頁上平常不顯示
     """
     id: str
     title: str
     composer: str
     duration_min: Optional[float]
     ensemble: HuaXiaEnsemble
+    archived: bool = False
 
 
 class HuaXiaPart(NamedTuple):
@@ -215,10 +221,12 @@ class HuaXiaFolder(NamedTuple):
         id: 編號
         name: 名稱
         items: 曲目編號 → 排第幾（piece_folder_items.sort）
+        archived: 封存了，網頁上平常不顯示
     """
     id: str
     name: str
     items: Dict[str, int]
+    archived: bool = False
 
 
 def lingling_storage_path(piece_id: str, sha256: str, slot: str) -> str:
@@ -243,6 +251,25 @@ def lingling_storage_folder(piece_id: str) -> str:
 def is_lingling_path(path: str) -> bool:
     """Storage 路徑是不是泠靈的路徑格式（lingling_storage_path），也就是泠靈發的檔"""
     return bool(_LINGLING_PATH.fullmatch(path or ""))
+
+
+def _pieces(rows: List[Dict[str, Any]]) -> List[HuaXiaPiece]:
+    """讀到的曲目（欄位是 _PIECE_COLUMNS）
+
+    Raises:
+        HuaXiaError: 內容不是認得的樣子
+    """
+    try:
+        return [
+            HuaXiaPiece(
+                row["id"], row["title"], row.get("composer") or "",
+                float(row["duration_min"]) if row.get("duration_min") is not None else None,
+                HuaXiaEnsemble(row.get("ensemble") or HuaXiaEnsemble.TUTTI.value), bool(row.get("archived")),
+            )
+            for row in rows
+        ]
+    except (KeyError, TypeError, ValueError) as e:
+        raise HuaXiaError(HuaXiaErrorKind.REJECTED, f"unexpected pieces: {e}") from e
 
 
 def _events(rows: List[Dict[str, Any]]) -> List[HuaXiaEvent]:
@@ -465,21 +492,17 @@ class HuaXiaClient:
         Raises:
             HuaXiaError: 連不上或讀取失敗
         """
-        rows = self.select_all(
-            "pieces", access_token, "id,title,composer,duration_min,ensemble", filters={"archived": "eq.false"},
-        )
-        try:
-            pieces = [
-                HuaXiaPiece(
-                    row["id"], row["title"], row.get("composer") or "",
-                    float(row["duration_min"]) if row.get("duration_min") is not None else None,
-                    HuaXiaEnsemble(row.get("ensemble") or HuaXiaEnsemble.TUTTI.value),
-                )
-                for row in rows
-            ]
-        except (KeyError, TypeError, ValueError) as e:
-            raise HuaXiaError(HuaXiaErrorKind.REJECTED, f"unexpected pieces: {e}") from e
-        return sorted(pieces, key=lambda piece: piece.title)
+        rows = self.select_all("pieces", access_token, _PIECE_COLUMNS, filters={"archived": "eq.false"})
+        return sorted(_pieces(rows), key=lambda piece: piece.title)
+
+    def pieces_by_id(self, access_token: str, piece_ids: List[str]) -> Dict[str, HuaXiaPiece]:
+        """這幾首裡 HuaXia 上有的，封存的也在；曲目編號 → 那一首
+
+        Raises:
+            HuaXiaError: 連不上或讀取失敗
+        """
+        rows = self.select_all("pieces", access_token, _PIECE_COLUMNS, within=("id", list(piece_ids)))
+        return {piece.id: piece for piece in _pieces(rows)}
 
     def piece_parts(self, access_token: str, piece_ids: List[str]) -> List[HuaXiaPart]:
         """這幾首曲目的聲部（全部讀完），依曲目、排序與名稱（同 HuaXia 網頁的 order(sort)）
@@ -725,13 +748,14 @@ class HuaXiaClient:
         Raises:
             HuaXiaError: 連不上或讀取失敗
         """
-        rows = self.select("piece_folders", access_token, "id,name", id=folder_id)
+        rows = self.select("piece_folders", access_token, "id,name,archived", id=folder_id)
         items = self.select_all(
             "piece_folder_items", access_token, "piece_id,sort", filters={"folder_id": f"eq.{folder_id}"}, order="piece_id.asc",
         ) if rows else []
         try:
             return HuaXiaFolder(
                 rows[0]["id"], rows[0]["name"], {item["piece_id"]: int(item.get("sort") or 0) for item in items},
+                bool(rows[0].get("archived")),
             ) if rows else None
         except (KeyError, TypeError, ValueError) as e:
             raise HuaXiaError(HuaXiaErrorKind.REJECTED, f"unexpected folder: {e}") from e

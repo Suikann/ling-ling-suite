@@ -566,6 +566,51 @@ class TestWhatOthersDid(PublishDeskCase):
         self.publish(self.concert_id, self.first)
         self.assertEqual(self.huaxia.folder("夏季公演 臺北場"), ["望春風", "茉莉花"])
 
+    def test_a_piece_archived_on_huaxia_is_said_and_not_called_sent(self):
+        """封存了的團員看不到：寫出來、不能勾；看過之後才封存的也不說發好了"""
+        voice = self.voice(self.chunfeng, "二胡").part_id
+        self.core.set_stage_headcount(self.first, voice, Headcount(10))
+        self.look()
+        self.huaxia.archive("pieces", self.piece)
+        self.publish(self.concert_id)
+        ended = self.desk.take_ended()
+        self.assertEqual((ended.count, [title for title, _why in ended.failures]), (0, ["望春風"]))
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "6-8", 1))
+        row = self.look()
+        self.assertEqual((row.problem, row.is_due), (Problem.ARCHIVED, False))
+        self.huaxia.archive("pieces", self.piece, False)
+        self.desk.go_on(self.concert_id)  # 在華夏上取消封存了，不必先回發譜頁
+        self.jobs.finish()
+        self.assertEqual(self.desk.take_ended().count, 1)
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "10", 1))
+
+    def test_a_folder_archived_on_huaxia_stops_the_whole_concert(self):
+        voice = self.voice(self.chunfeng, "二胡").part_id
+        self.core.set_stage_headcount(self.first, voice, Headcount(10))
+        self.look()
+        folder = self.huaxia.tables["piece_folders"][0]["id"]
+        self.huaxia.archive("piece_folders", folder)
+        self.publish(self.concert_id)
+        self.assertEqual(self.desk.take_ended().trouble.halt, Halt.ARCHIVED)
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "6-8", 1))
+        self.assertEqual([each.why for each in self.desk.unfinished], [Halt.ARCHIVED.value])
+        self.look()
+        self.assertEqual(self.desk.trouble.halt, Halt.ARCHIVED)
+        self.huaxia.archive("piece_folders", folder, False)
+        self.look()
+        self.assertIsNone(self.desk.trouble)
+        self.desk.go_on(self.concert_id)
+        self.jobs.finish()
+        self.assertEqual(self.there("望春風")[0][2], ("二胡", "10", 1))
+
+    def test_a_folder_archived_while_sending_is_not_called_sent(self):
+        self.core.set_stage_headcount(self.first, self.voice(self.chunfeng, "二胡").part_id, Headcount(10))
+        folder = self.huaxia.tables["piece_folders"][0]["id"]
+        self.huaxia.after("/rest/v1/rpc/lingling_publish", lambda: self.huaxia.archive("piece_folders", folder))
+        self.publish(self.concert_id)
+        self.assertEqual(self.desk.take_ended().trouble.halt, Halt.ARCHIVED)
+        self.assertEqual([(each.left, each.why) for each in self.desk.unfinished], [((), Halt.ARCHIVED.value)])
+
     def test_where_others_put_their_pieces_in_the_folder_is_kept(self):
         """幹部把另外放的排在中間，網頁寫成 1、2、3：泠靈的先後沒有變就不動，要動也不跟別人的同號"""
         folder = self.huaxia.tables["piece_folders"][0]["id"]

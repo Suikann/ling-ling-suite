@@ -38,6 +38,7 @@ class Problem(Enum):
     NOT_HERE = "not_here"    # 有幾份譜還沒下載到這台電腦
     TOO_LARGE = "too_large"  # 有一份超過單檔上限
     DIVIDED = "divided"      # 有譜的聲部在華夏上是分部
+    ARCHIVED = "archived"    # 在華夏上封存了，團員看不到
 
 
 @dataclass(frozen=True)
@@ -161,6 +162,8 @@ class SheetMaker:
             )
         if piece is None or not piece.exists:
             return row
+        if piece.is_archived:
+            return replace(row, problem=Problem.ARCHIVED)
         plan = plan_piece(contents, "", piece, self._core.huaxia_parts(performance_id), last, {}, full=book.full)
         if plan.divided:
             return replace(row, problem=Problem.DIVIDED, names=plan.divided)

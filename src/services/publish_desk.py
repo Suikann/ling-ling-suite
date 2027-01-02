@@ -238,6 +238,8 @@ class PublishDesk:
             if is_asked:
                 check(self._account)
             self._read(concert_id, is_officer=is_asked)
+            if self._there[concert_id].is_archived:
+                trouble = Trouble(Halt.ARCHIVED)
         except Halted as error:
             trouble = error.trouble
         except HuaXiaError as error:
@@ -330,7 +332,7 @@ class PublishDesk:
         contents = {row_id: each for row_id, each in contents.items() if each is not None}
         blocked = {
             row.performance_id: phrase(f"distribute.problem.{row.problem.value}", names="、".join(filter(None, row.names)))
-            for row in self.sheet(concert_id).rows if row.problem is not None and row.performance_id in contents
+            for row in self._maker.sheet(concert_id, None).rows if row.problem is not None and row.performance_id in contents
         }
         chosen = tuple(row_id for row_id in contents if row_id not in blocked)
         before = next((each for each in self.unfinished if each.concert_id == concert_id), None)
@@ -395,8 +397,15 @@ class PublishDesk:
         with self._lock:
             self._trouble = None
         self._read(job.concert_id)
+        self._check_shown(job)
         job.event = next((event for event in self._there[job.concert_id].events if event.id == job.event_id), None)
         self._proceed(job)
+
+    def _check_shown(self, job: Job) -> None:
+        """資料夾在華夏上封存了的，發了團員也看不到：停下來，丟 Halted"""
+        there = self._there.get(job.concert_id)
+        if there is not None and there.is_archived:
+            raise Halted(Trouble(Halt.ARCHIVED))
 
     def _proceed(self, job: Job) -> None:
         """排下一首；都發完了就整理資料夾"""
@@ -443,6 +452,7 @@ class PublishDesk:
         except HuaXiaError:
             with self._lock:
                 self._there.pop(job.concert_id, None)
+        self._check_shown(job)
         whys = {**job.blocked, **job.failures}
         failed = tuple(row_id for row_id in job.contents if row_id in whys)
         if is_placed and not failed and not job.rest:

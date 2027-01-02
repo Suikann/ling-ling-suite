@@ -30,8 +30,8 @@ from ui.app.publish_rows import ALL, PublishKey, PublishRow, PublishRows
 
 # 要登入（或換一個帳號登入）才發得了的
 _NEEDS_SIGN_IN = (Halt.SIGNED_OUT, Halt.EXPIRED, Halt.NOT_OFFICER)
-# 要華夏那邊更新才發得了的，按「再試一次」看好了沒有
-_NEEDS_HUAXIA = (Halt.NO_FUNCTION, Halt.WRONG_VERSION)
+# 要華夏那邊更新、或人到華夏改了才發得了的，按「再試一次」看好了沒有
+_NEEDS_HUAXIA = (Halt.NO_FUNCTION, Halt.WRONG_VERSION, Halt.ARCHIVED)
 
 
 class Asked(NamedTuple):

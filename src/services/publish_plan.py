@@ -29,7 +29,7 @@ from core.models import Headcount
 from core.publish_contents import LastPublished, OutgoingVoice, PieceContents
 from core.publish_state import CountChoice
 from core.voice_names import VoiceKey, same_voice, voice_key
-from services.huaxia_client import HuaXiaEvent, HuaXiaPart, HuaXiaScore, lingling_storage_path
+from services.huaxia_client import HuaXiaEvent, HuaXiaPart, HuaXiaPiece, HuaXiaScore, lingling_storage_path
 from services.publish_runner import SCORE_TITLE, GroupSnapshot, SnapshotFile, update_entries
 from services.publish_service import SCORE_STORAGE_SLOT, OrderedPart, PartCreate, PartUpdate, instrument_order, resorted
 
@@ -67,12 +67,22 @@ class PieceThere:
         parts: 聲部，連同分部
         scores: 登記的樂譜，連同別人放的
         events: 掛著哪幾場（場次的編號）
-        exists: 華夏上有這首曲目
+        piece: 曲目本身；華夏上沒有時為 None
     """
     parts: Sequence[HuaXiaPart] = ()
     scores: Sequence[HuaXiaScore] = ()
     events: FrozenSet[str] = frozenset()
-    exists: bool = False
+    piece: Optional[HuaXiaPiece] = None
+
+    @property
+    def exists(self) -> bool:
+        """華夏上有這首曲目"""
+        return self.piece is not None
+
+    @property
+    def is_archived(self) -> bool:
+        """封存了，團員看不到"""
+        return self.piece is not None and self.piece.archived
 
 
 @dataclass(frozen=True)

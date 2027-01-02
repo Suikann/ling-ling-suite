@@ -231,6 +231,34 @@ class TestSending(PublishWindowCase):
         self.settle()
         self.assertEqual([row["needed"] for row in self.huaxia.tables["piece_parts"] if row["name"] == "二胡 I"], ["7"])
 
+    def test_what_is_archived_on_huaxia_is_said_and_cannot_be_sent(self):
+        window = self.open_page()
+        self.open_publishing(window)
+        self.click(window, "發 4 首")
+        self.settle()
+        piece = next(row["id"] for row in self.huaxia.tables["pieces"] if row["title"] == "望春風")
+        self.huaxia.archive("pieces", piece)
+        self.set_stage("望春風", "二胡 I", 6)
+        self.open_publishing(window)
+        row = next(row for row in self.rows(window) if row[0] == "望春風")
+        self.assertIn("在華夏上封存了，團員看不到", row)
+        self.assertEqual(self.ticked(window), [])
+        folder = self.huaxia.tables["piece_folders"][0]["id"]
+        self.huaxia.archive("pieces", piece, False)
+        self.huaxia.archive("piece_folders", folder)
+        self.click(window, "取消")
+        self.open_publishing(window)
+        said = "這場的資料夾在華夏上封存了，團員看不到；要發的話先到華夏取消封存"
+        self.assertIn(said, self.words_on(window))
+        self.assertFalse(self.button(window, "發 1 首").isEnabled())
+        self.huaxia.archive("piece_folders", folder, False)
+        self.click(window, "再試一次")
+        self.settle()
+        self.assertNotIn(said, self.words_on(window))
+        self.click(window, "發 1 首")
+        self.settle()
+        self.assertEqual(self.program(window), ["已發"] * 4)
+
     def test_how_many_are_assigned_is_shown_once_signed_in(self):
         window = self.open_page()
         self.open_publishing(window)

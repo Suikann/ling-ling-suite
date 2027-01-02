@@ -38,6 +38,11 @@ class ConcertThere:
     events: Tuple[HuaXiaEvent, ...] = ()
     folder: Optional[HuaXiaFolder] = None
 
+    @property
+    def is_archived(self) -> bool:
+        """資料夾封存了，整場團員都看不到"""
+        return self.folder is not None and self.folder.archived
+
 
 def read_concert(
     auth: HuaXiaAuthService, pieces: Mapping[str, str], folder_id: str, event_ids: Sequence[str], now: datetime,
@@ -75,14 +80,14 @@ def read_concert(
 def read_pieces(auth: HuaXiaAuthService, piece_ids: List[str]) -> Dict[str, PieceThere]:
     """這幾首現在在華夏上的樣子；參數與例外同 read_concert"""
     client = auth.client
-    exist = client.existing_pieces(auth.access_token(), piece_ids)
+    exist = client.pieces_by_id(auth.access_token(), piece_ids)
     known = [piece_id for piece_id in piece_ids if piece_id in exist]
     parts, scores = client.piece_parts(auth.access_token(), known), client.scores(auth.access_token(), known)
     events = client.piece_events(auth.access_token(), known)
     return {
         piece_id: PieceThere(
             tuple(part for part in parts if part.piece_id == piece_id), tuple(score for score in scores if score.piece_id == piece_id),
-            frozenset(event_id for event_id, owner in events if owner == piece_id), piece_id in exist,
+            frozenset(event_id for event_id, owner in events if owner == piece_id), exist.get(piece_id),
         ) for piece_id in piece_ids
     }
 

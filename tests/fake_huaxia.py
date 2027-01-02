@@ -360,6 +360,11 @@ class FakeHuaXia:
             items = [row for row in self.tables["piece_folder_items"] if row["folder_id"] == found[0]]
             return [titles[row["piece_id"]] for row in sorted(items, key=lambda row: row["sort"])]
 
+    def archive(self, table: str, row_id: str, archived: bool = True) -> None:
+        """幹部在網頁上封存一首曲目（pieces）或一個資料夾（piece_folders），或取消封存；平常都不顯示"""
+        with self._lock:
+            next(row for row in self.tables[table] if row["id"] == row_id).update(archived=archived)
+
     def remove_piece(self, piece_id: str) -> None:
         """幹部在網頁上刪掉一首，連同它的聲部、排人、樂譜登記、場次與資料夾裡的（on delete cascade）；Storage 的檔不動"""
         with self._lock:

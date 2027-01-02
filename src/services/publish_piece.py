@@ -117,6 +117,9 @@ class PieceSender:
             check(self._account)  # 發過的卻看不到譜：不是幹部了也會這樣，不能當成要重新發
         if performance_id in self.core.publishing.started:
             self.settle(performance_id, there)
+        if there.is_archived:
+            job.failures[performance_id] = phrase("distribute.problem.archived")
+            return False
         try:
             files = {md5: self._file(md5) for md5 in contents.copies}
         except FileNotFoundError:

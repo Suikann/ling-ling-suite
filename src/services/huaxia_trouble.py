@@ -29,6 +29,7 @@ class Halt(Enum):
     NOT_OFFICER = "not_officer"      # 不是幹部
     NO_FUNCTION = "no_function"      # 華夏沒有發譜函式
     WRONG_VERSION = "wrong_version"  # 發譜函式的版本不同
+    ARCHIVED = "archived"            # 這一場的資料夾在華夏上封存了，團員看不到；要不要取消由人到華夏決定
     NOT_STORED = "not_stored"        # 寫不進這台電腦
     STOPPED = "stopped"              # 要關閉泠靈，發完手上那一首就停
     REJECTED = "rejected"            # 有幾首華夏不收，別首都發好了
