@@ -212,7 +212,7 @@ class CatalogSending:
                     batch.set(sheet, numbers[sheet][row_id], key, value)
         for sheet, rows in step.out.added.items():
             for record in rows.values():
-                batch.add(sheet, record)
+                batch.add_known(sheet, record)
         for sheet, row_ids in step.out.removed.items():
             for row_id in row_ids:
                 # 不刪列：讀到寫之間別台也送了的話，下面的列往上移，這一次要寫的就都寫到別的列上

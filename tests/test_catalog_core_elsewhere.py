@@ -2104,6 +2104,27 @@ class TestAWholeSheetGone(ElsewhereTestCase):
                 self.assertEqual((self.asked(), self.here.status.kind), ([], StatusKind.COMPLETE))
                 self.assertEqual(self.row_of(SHEET_PIECES, title="望春風")["notes"], "" if reads else "還沒看就送")
 
+    def test_a_row_that_belongs_to_nothing_is_put_back_with_the_rest(self):
+        """隱藏的工作表上本來就有一列主人空著的（人貼的）：照收、照送，放回去時不能卡住，也不幫人刪"""
+        for sheet in (SHEET_EDITIONS, SHEET_MOVEMENTS, SHEET_PARTS, SHEET_DURATIONS):
+            with self.subTest(sheet=sheet):
+                self.doCleanups()
+                self.setUp()
+                self.sheets.append_by_another_computer(sheet, ["0000000000000abc"])
+                self.touch()
+                self.look()
+                self.assertIn("0000000000000abc", self.here.view.rows[sheet])
+                self.wipe(sheet)
+                self.look()
+                for asked in self.here.elsewhere.to_choose:
+                    self.here.choose(asked, 0)
+                self.jobs.advance(60)
+                self.here.create_piece("之後新增的")
+                self.jobs.advance(60)
+                self.assertEqual((self.here.status.kind, self.here.status.unsent), (StatusKind.COMPLETE, 0))
+                self.assertIn("0000000000000abc", [row["id"] for row in self.rows_of(sheet)])
+                self.row_of(SHEET_PIECES, title="之後新增的")
+
     def test_what_was_typed_on_a_row_whose_owner_went_with_the_sheet_is_said(self):
         """選了照 Google 的，跟著不見的列上剛好有人打了字：沒有地方收，要說出來"""
         for sheet, page, voice in ((SHEET_EDITIONS, SHEET_PARTS_PAGE, ("梆笛",)), (SHEET_CONCERTS, SHEET_PERFORMANCES_PAGE, ())):

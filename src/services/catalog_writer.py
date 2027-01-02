@@ -210,9 +210,14 @@ class CatalogBatch:
         Raises:
             ValueError: 這一列不屬於任何一列（core/catalog_owners.py 的 require_owner）
         """
+        require_owner(sheet, {header: str(record.get(header, "")) for header in SHEET_HEADERS[sheet]})
+        return self.add_known(sheet, record)
+
+    def add_known(self, sheet: str, record: Mapping[str, str]) -> str:
+        """把已經在譜庫裡的一列寫上去，回傳它的 ID：這台電腦有、要送到 Google 的。主人空著的（人貼在隱藏工作表上的）也照寫，
+        擋下來的話後面的全都送不出去；其他同 add"""
         headers = SHEET_HEADERS[sheet]
         values = {header: str(record.get(header, "")) for header in headers}
-        require_owner(sheet, values)
         self._touch(sheet)
         if _ID_COLUMN in headers and not values[_ID_COLUMN]:
             values[_ID_COLUMN] = self.new_id(sheet)

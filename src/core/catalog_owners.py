@@ -54,7 +54,8 @@ def owner_of(sheet: str, row: Mapping[str, str]) -> Optional[Place]:
 
 
 def require_owner(sheet: str, row: Mapping[str, str]) -> None:
-    """要新增的一列說得出屬於誰；主人空著的人看不到也刪不掉，一直留在譜庫裡。紀錄不算：演出紀錄的場次可以之後再補
+    """要新增的一列說得出屬於誰；主人空著的人看不到也刪不掉，一直留在譜庫裡。紀錄不算：演出紀錄的場次可以之後再補。
+    只看新增的：已經在譜庫裡的照收、照送，不幫人刪
 
     Raises:
         ValueError: 有主人的工作表，主人卻空著
