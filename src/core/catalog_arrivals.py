@@ -118,6 +118,13 @@ class Source:
         """一首的曲名"""
         return self.state.rows[SHEET_PIECES][piece_id]["title"].strip()
 
+    def name(self, unit: str) -> str:
+        """一件跟人說時叫什麼：曲名，或演出的名稱、日期"""
+        if unit in self.state.rows[SHEET_PIECES]:
+            return self.title(unit)
+        concert = self.state.rows[SHEET_CONCERTS][unit]
+        return concert["name"].strip() or concert["date"]
+
     def wanted(self, piece_id: str) -> Wanted:
         """一首拿去跟譜庫裡的比"""
         rows = self.state.rows
@@ -606,6 +613,28 @@ def placed_by(before: CatalogState, plan: Plan) -> Tuple[Tuple[str, str], ...]:
 def left(state: CatalogState, source: Source) -> List[str]:
     """還沒放進去的每一件"""
     return [unit for unit in source.units if not state.brought.get(unit)]
+
+
+def still_there(state: CatalogState, base: Rows, source: Source, units: Iterable[str]) -> List[str]:
+    """這幾件裡，譜庫已經沒有、Google 上還有的：跟著它的列或譜還在上次同步的樣子裡，或送出去了不知道成不成
+
+    Args:
+        state: 譜庫現在的內容
+        base: 上次同步時的樣子
+        source: 沒登入時整理的
+        units: 看哪幾件
+    """
+    now = {row["md5"] for row in state.rows[SHEET_PARTS].values()}
+    scores = {row["md5"] for row in base[SHEET_PARTS].values()} - now - {""}  # 併進別首的，譜在那一首底下
+
+    def is_left(unit: str) -> bool:
+        """這一件還在 Google 上"""
+        rows = source.rows_of([unit])
+        return any(
+            row_id not in state.rows[sheet] and (row_id in base[sheet] or row_id in state.sent.get(sheet, {}))
+            for sheet, found in rows.items() for row_id in found
+        ) or any(row["md5"] in scores for row in rows.get(SHEET_PARTS, {}).values())
+    return [unit for unit in units if is_left(unit)]
 
 
 def holds_any(state: CatalogState) -> bool:

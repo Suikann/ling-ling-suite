@@ -63,6 +63,7 @@ from ui.app.publish_watch import PublishWatch
 from ui.app.settings_page import SettingsPage
 from ui.app.sign_in import SignIn
 from ui.app.status_panel import StatusButton, StatusPanel
+from ui.app.switching import Switching
 from ui.app.system_appearance import SystemAppearance
 from ui.app.thrown_card import ThrownCard
 
@@ -126,6 +127,7 @@ class AppWindow(QMainWindow):
             lambda: self._catalog.open_twin(), lambda: self._catalog.arrivals.bring(),
         )
         self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
+        self._switching = Switching(catalogs, self.set_notice, self._use_library)
         self._undo_button = RailButton("undo", phrase("window.undo"), self.undo)
         self._notices = NoticeBar()
         self.publish_watch = PublishWatch(self, self._huaxia, self._open_publishing)  # 正在發的譜，在哪一頁都看得到
@@ -430,6 +432,7 @@ class AppWindow(QMainWindow):
         self._export.refresh()
         self._tell_sent_again()
         self._leaving.refresh()
+        self._switching.refresh()
 
     def close_when_sent(self):
         """關視窗；剛改的還沒傳到 Google 的話，傳完再關"""
@@ -613,7 +616,7 @@ class AppWindow(QMainWindow):
             self.say(phrase("google.signed_in.sending" if self._catalogs.status.unsent else "google.signed_in.done"))
 
     def _use_library(self, found: FoundCatalog, is_new: bool):
-        """換成選好的譜庫，到譜庫那一頁看它的曲目
+        """換成選好的譜庫，到譜庫那一頁看它的曲目；剛從原本的拿回去、還沒送到 Google 的，拿掉之後才換（ui/app/switching.py）
 
         Args:
             found: 選了哪一個
@@ -625,8 +628,11 @@ class AppWindow(QMainWindow):
         if self._catalogs.publishing.run is not None:
             self.say(phrase("distribute.busy"))
             return
-        if not self._catalog.is_turned_safe() or not self._export.may_switch():
+        if not self._catalog.is_turned_safe() or not self._may_leave_fields() or not self._export.may_switch():
             return
+        if self._switching.waits(found, is_new):
+            return
+        tell_left = self._switching.leave()
         self._export.reset()
         old, batches, old_concerts = self._catalog, self._catalog.leave(), self._concerts
         old_concerts.leave()
@@ -642,6 +648,7 @@ class AppWindow(QMainWindow):
         self.go(Place.CATALOG)
         self._show_status()
         self._tell_saved(error)
+        tell_left()
         self.say(phrase("google.created" if is_new else "google.opened", name=found.name))
 
     def _catalog_page(self, batches: Sequence[ImportBatch] = ()) -> CatalogPage:

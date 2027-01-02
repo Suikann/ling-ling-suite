@@ -292,6 +292,88 @@ class TestArriving(ArrivingWindowTestCase):
         self.assertEqual(self.titles(), ["將進酒"])
 
 
+class TestChoosingAnother(ArrivingWindowTestCase):
+    """選錯了譜庫，按復原之後馬上換另一個"""
+
+    def taken_back(self) -> AppWindow:
+        """放進那個譜庫、傳上去了，剛按了「復原」；另外開了一個 self.other"""
+        for title in ("將進酒", "夜來香"):
+            self.add_local(title)
+        window = self.connected()
+        self.jobs.advance(60)
+        self.other = self.catalogs.create("第二個譜庫")
+        self.hide_toast(window)
+        self.wait_for(lambda: self.is_there(window, "放進來了"), "說放進來多少")
+        self.click(window._toast, "復原")
+        return window
+
+    def on_google(self, spreadsheet_id: str) -> list:
+        """Google 上的一個譜庫裡有哪幾首是沒登入時整理的"""
+        rows = self.google.spreadsheets[spreadsheet_id].rows("曲目")[1:]
+        return [row[2] for row in rows if any(row) and row[2] in ("將進酒", "夜來香")]
+
+    def test_they_leave_the_first_one_before_the_other_opens(self):
+        window = self.taken_back()
+        window._use_library(self.other, False)
+        self.app.processEvents()
+        self.assertEqual(self.catalogs.spreadsheet_id, self.released.spreadsheet, "還沒拿掉")
+        self.assertTrue(self.is_there(window, "剛拿回去的拿掉之後，就打開「第二個譜庫」"), self.words_on(window))
+        self.jobs.advance(10)
+        self.app.processEvents()
+        self.assertEqual(self.catalogs.spreadsheet_id, self.other.spreadsheet_id)
+        self.assertFalse(self.is_there(window, "就打開"))
+        self.assertIn("打開了「第二個譜庫」", self.words_on(window._toast))
+        self.finish_jobs()
+        self.jobs.advance(60)
+        self.assertEqual(self.titles(), ["將進酒", "夜來香"])
+        self.assertEqual(self.on_google(self.released.spreadsheet), [])
+        self.assertEqual(self.on_google(self.other.spreadsheet_id), ["將進酒", "夜來香"])
+
+    def test_without_a_network_it_opens_and_says_what_is_left_behind(self):
+        """斷線送不了：照樣換，說出原本那個還留著哪幾首；連上之後打開它就拿掉"""
+        window = self.taken_back()
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=10 ** 6)
+        window._use_library(self.other, False)
+        self.jobs.advance(5)
+        self.app.processEvents()
+        self.assertEqual(self.catalogs.spreadsheet_id, self.other.spreadsheet_id)
+        told = "「華夏國樂社譜庫」還留著「將進酒」、「夜來香」，下次打開它才會拿掉"
+        self.assertIn(told, self.words_on(window))
+        self.google.stop_failing()
+        self.jobs.advance(120)
+        self.app.processEvents()
+        self.assertEqual(self.titles(), ["將進酒", "夜來香"])
+        self.assertEqual(self.on_google(self.released.spreadsheet), ["將進酒", "夜來香"])
+        found = []
+        self.catalogs.find(found.append)
+        window._use_library(next(each for each in found if each.spreadsheet_id == self.released.spreadsheet), False)
+        self.assertNotIn(told, self.words_on(window))
+        self.jobs.advance(60)
+        self.assertEqual(self.on_google(self.released.spreadsheet), [])
+
+    def test_the_wait_can_be_skipped_or_given_up(self):
+        window = self.taken_back()
+        window._use_library(self.other, False)
+        self.app.processEvents()
+        line = next(
+            each.parentWidget() for each in window.findChildren(QAbstractButton) if each.text() == "先不理" and self.is_there(
+                each.parentWidget(), "就打開「第二個譜庫」",
+            )
+        )
+        self.click(line, "先不理")
+        self.jobs.advance(10)
+        self.app.processEvents()
+        self.assertEqual(self.catalogs.spreadsheet_id, self.released.spreadsheet, "不換了")
+        self.catalogs.core.redo()
+        self.jobs.advance(60)
+        self.catalogs.core.undo()
+        window._use_library(self.other, False)
+        self.app.processEvents()
+        self.click(window, "現在就打開")
+        self.assertEqual(self.catalogs.spreadsheet_id, self.other.spreadsheet_id)
+        self.assertTrue(self.is_there(window, "還留著「將進酒」、「夜來香」"), self.words_on(window))
+
+
 class TestAsking(ArrivingWindowTestCase):
     """同名的在畫面上選"""
 

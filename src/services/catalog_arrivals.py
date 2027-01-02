@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable, Dict, Hashable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core.arrival_steps import THE_REST
-from core.catalog_arrivals import Plan, Source, VoiceNames, first_plan, left, named_rows, settled_plan, with_piece
+from core.catalog_arrivals import Plan, Source, VoiceNames, first_plan, left, named_rows, settled_plan, still_there, with_piece
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_edits import SheetEdits
 from core.catalog_import import Placed
@@ -342,6 +342,14 @@ class ArrivalMover:
         return found[1] if found and all(brought.get(unit) for unit in found[0]) else None
 
     @property
+    def still_on_google(self) -> Tuple[str, ...]:
+        """同 CatalogCore.still_on_google"""
+        with self._core._lock:
+            state, base = self._core._state, self._core._base_rows
+        taken = [unit for unit in (*self.source.pieces, *self.source.concerts) if state.brought.get(unit) == ""]
+        return tuple(self.source.name(unit) for unit in still_there(state, base, self.source, taken))
+
+    @property
     def standing(self) -> Arrivals:
         """還有哪些不在譜庫裡"""
         with self._lock:
@@ -386,6 +394,11 @@ class ArrivalActions:
     def arrivals(self: "CatalogCore") -> Arrivals:
         """沒登入時整理的，還有哪些不在這個譜庫裡"""
         return self._mover.standing if self._mover is not None else Arrivals()
+
+    @property
+    def still_on_google(self: "CatalogCore") -> Tuple[str, ...]:
+        """沒登入時整理的，從這個譜庫拿回去了、Google 上還留著的是哪幾首（哪幾場）：刪除還沒送到，或不知道送到了沒有"""
+        return self._mover.still_on_google if self._mover is not None else ()
 
     def take_arrived(self: "CatalogCore") -> Optional[Arrived]:
         """剛自己放進來了多少，跟人說一聲；拿過就不再給"""

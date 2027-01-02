@@ -889,6 +889,19 @@ class TestWrongCatalog(ArrivalsTestCase):
         self.core.bring_waiting()
         self.assertEqual(self.titles(), [])
 
+    def test_it_tells_which_ones_are_still_on_google_after_they_were_taken_back(self):
+        """拿回去了、刪除還沒送到 Google 的說得出是哪幾首；還沒傳上去就拿回去的沒有留下什麼"""
+        self.use(self.choice)
+        self.assertEqual(self.core.still_on_google, ())
+        self.core.undo()
+        self.assertEqual(self.core.still_on_google, ("將進酒", "夜來香"))
+        self.reopen()
+        self.assertEqual((self.core.still_on_google, self.on_google()), ((), RELEASED))
+        self.google.fail_next(CatalogErrorKind.OFFLINE, times=10 ** 6)
+        self.core.bring_waiting()
+        self.core.undo()
+        self.assertEqual(self.core.still_on_google, ())
+
     def test_the_other_catalog_gets_nothing_while_they_are_in_the_first(self):
         self.use(self.choice)
         for _time in range(2):
