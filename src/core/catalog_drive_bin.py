@@ -244,19 +244,27 @@ def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
     waiting = [item for item in binned(state) if item.thrown_at is None]
     if not waiting:
         return []
-    used = _used(state)
+    used, going = _used(state), {item.key for item in left_to_throw(state)}
     held = _registered(base) if base is not None else set()
-    for conflict in state.conflicts:
-        held |= _registered({SHEET_PARTS: {}, SHEET_EDITIONS: {}, SHEET_MOVEMENTS: state.rows[SHEET_MOVEMENTS], **conflict.theirs})
     parts = {part["drive_file_id"]: part_id for part_id, part in state.rows[SHEET_PARTS].items() if part["drive_file_id"]}
-    asked = waiting_for_answer(state, {item.key for item in waiting if not item.is_folder})
     tasks = [
         BinTask(item, item.key in used, score_place(state.rows, state.locale, parts[item.key]) if item.key in parts else None)
-        for item in waiting if item.key in used or item.key not in held and item.key not in asked and not state.sent
+        for item in waiting if item.key in used or item.key in going and item.key not in held and not state.sent
     ]
     files = [task for task in tasks if not task.is_folder]
     waits = any(not item.is_folder for item in waiting)
     return files + [task for task in tasks if task.is_folder and (task.is_wanted or not waits)]
+
+
+def left_to_throw(state: CatalogState) -> List[Binned]:
+    """還沒丟、放著就會丟的檔與資料夾，連同要等試算表先送出去的；譜庫又要用的、跟別台電腦改到同一處或原本的那個聲部還在問別的不算"""
+    waiting = [item for item in binned(state) if item.thrown_at is None]
+    if not waiting:
+        return []
+    kept = _used(state) | waiting_for_answer(state, {item.key for item in waiting if not item.is_folder})
+    for conflict in state.conflicts:
+        kept |= _registered({SHEET_PARTS: {}, SHEET_EDITIONS: {}, SHEET_MOVEMENTS: state.rows[SHEET_MOVEMENTS], **conflict.theirs})
+    return [item for item in waiting if item.key not in kept]
 
 
 def unseen_files(state: CatalogState) -> Set[str]:

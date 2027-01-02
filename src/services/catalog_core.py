@@ -50,7 +50,7 @@ from core.catalog_constants import (
 from core.catalog_cuts import CutDraft, cut_made, moved_cuts, take_cut
 from core.catalog_decisions import Answered, Decision, Retyped
 from core.catalog_drive_bin import (
-    bin_tasks, pieces_coming_back, unseen_files, with_others_change, with_overwritten, with_own_change,
+    bin_tasks, left_to_throw, pieces_coming_back, unseen_files, with_others_change, with_overwritten, with_own_change,
 )
 from core.catalog_drive_names import DriveNames
 from core.catalog_edits import SheetEdits
@@ -119,7 +119,7 @@ from services.concert_actions import ConcertActions
 from services.cut_desk import CutDesk
 from services.exporter import Exporter
 from services.file_service import FileService
-from services.google_link import GoogleLink, Remote, Turn
+from services.google_link import GoogleLink, Halt, Remote, Turn
 from services.import_actions import ImportActions
 from services.loan_actions import LoanActions
 from services.local_catalog import Kept, LocalCatalog
@@ -160,6 +160,19 @@ class Travelled:
     spot: Spot
     skipped: int = 0
     is_changed: bool = True
+
+
+class Emptying(NamedTuple):
+    """刪掉、拿回去的，從 Google 拿到哪裡了
+
+    Attributes:
+        files: Drive 上還有幾份譜沒丟；要人選的不算
+        is_going: 放著就會拿完（試算表的列、譜與空的資料夾）；斷線、登入過期、試過幾次都沒成的是 False
+        is_busy: 達到 Google 的用量上限，過一會兒才接著做
+    """
+    files: int = 0
+    is_going: bool = False
+    is_busy: bool = False
 
 
 class Choosing(Enum):
@@ -434,6 +447,18 @@ class CatalogCore(ImportActions, ScoreActions, ConcertActions, LoanActions, Publ
             never_read=not self._state.base, unsent=len(unsent) + len(self._state.waiting), to_choose=to_choose,
             arriving=len(arrivals.asked),
         )
+
+    @property
+    def emptying(self) -> Emptying:
+        """刪掉、拿回去的，從 Google 拿到哪裡了；只在這台電腦的譜庫是沒有要拿的"""
+        if self._trash is None:
+            return Emptying()
+        will_send = self.status.will_send
+        with self._lock:  # 先看列送完了沒有，再看有沒有要丟的：列送完那一刻才排進要丟的，倒過來看會像是都拿完了
+            files, is_throwing = sum(not item.is_folder for item in left_to_throw(self._state)), self._trash.is_throwing
+        turn = self._link.turn
+        is_running = turn.is_current and turn.halted in (None, Halt.BUSY)
+        return Emptying(files, is_running and (will_send or is_throwing), turn.halted is Halt.BUSY)
 
     def subscribe_status(self, listener: Callable[[], None]) -> Callable[[], None]:
         """status 變了之後呼叫 listener，在哪個執行緒不一定；每抄好一份譜都會呼叫

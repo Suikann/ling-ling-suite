@@ -26,12 +26,14 @@ from core.arrival_steps import THE_REST
 from core.catalog_arrivals import Plan, Source, VoiceNames, first_plan, left, named_rows, settled_plan, still_there, with_piece
 from core.catalog_constants import SHEET_PARTS
 from core.catalog_cuts import CutDraft
+from core.catalog_drive_bin import left_to_throw
 from core.catalog_edits import SheetEdits
 from core.catalog_import import Placed
 from core.catalog_namesakes import in_rows, question
 from core.catalog_rows import Rows
 from core.catalog_state import CatalogState
 from core.catalog_steps import Spot
+from core.catalog_strange_files import known_contents
 from core.catalog_thrown import Thrown
 from core.catalog_twins import Twin, arriving_twin
 from core.catalog_view import CatalogView
@@ -453,6 +455,16 @@ class ArrivalMover:
         return tuple(self.source.name(unit) for unit in still_there(state, base, self.source, taken))
 
     @property
+    def is_leaving(self) -> bool:
+        """同 CatalogCore.is_taking_back"""
+        if self.still_on_google:
+            return True
+        state = self._keeper.state
+        left = left_to_throw(state) if "" in state.brought.values() else []
+        contents = known_contents(state, [item.key for item in left if not item.is_folder])
+        return any(item.is_folder or contents[item.key] & self.source.scores for item in left)
+
+    @property
     def standing(self) -> Arrivals:
         """還有哪些不在譜庫裡"""
         with self._lock:
@@ -507,6 +519,11 @@ class ArrivalActions:
     def still_on_google(self: "CatalogCore") -> Tuple[str, ...]:
         """沒登入時整理的，從這個譜庫拿回去了、Google 上還留著的是哪幾首（哪幾場）：刪除還沒送到，或不知道送到了沒有"""
         return self._mover.still_on_google if self._mover is not None else ()
+
+    @property
+    def is_taking_back(self: "CatalogCore") -> bool:
+        """沒登入時整理的，從這個譜庫拿回去了、還有沒從 Google 拿掉的：試算表的列、Drive 上的譜或空的資料夾；拿到哪裡了看 emptying"""
+        return self._mover is not None and self._mover.is_leaving
 
     def take_arrived(self: "CatalogCore") -> Optional[Arrived]:
         """剛自己放進來了多少，跟人說一聲；拿過就不再給"""

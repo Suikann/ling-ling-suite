@@ -128,7 +128,7 @@ class AppWindow(QMainWindow):
             lambda: self._catalog.open_twin(), lambda: self._catalog.arrivals.bring(), self._bring_here_too,
         )
         self._leaving, self._sending_again = Leaving(catalogs, self.set_notice, self.close), False
-        self._switching = Switching(catalogs, self.set_notice, self._use_library)
+        self._switching = Switching(catalogs, self.set_notice, self.retell, self._use_library)
         self._undo_button = RailButton("undo", phrase("window.undo"), self._press_undo)
         self._notices = NoticeBar()
         self.publish_watch = PublishWatch(self, self._huaxia, self._open_publishing)  # 正在發的譜，在哪一頁都看得到

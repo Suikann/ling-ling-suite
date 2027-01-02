@@ -80,6 +80,12 @@ class DriveTrash:
                 for each in self._wanted if each.place is not None and each.key in self._queue.failed
             )
 
+    @property
+    def is_throwing(self) -> bool:
+        """還有試算表已經不登記、放著就會丟的；試過幾次都沒丟成的不算"""
+        with self._lock:
+            return any(not each.task.is_wanted and each.key not in self._queue.failed for each in self._wanted)
+
     # --- 開始、接著做（services/google_link.py 的 Member）---
 
     def begin(self) -> None:
