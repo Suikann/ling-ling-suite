@@ -121,8 +121,12 @@ class TwoMovers(GoogleCoreTestCase):
             if not asked:
                 return
             core, item = asked[0]
+            before = core._state.rows[SHEET_PARTS]
             core.choose(item, chance.randrange(len(item.options)) if chance is not None else 0)
-            self.is_chosen = True
+            self.is_chosen, rows = True, core._state.rows
+            for part_id, part in rows[SHEET_PARTS].items():  # 選了用哪一份，就是人放在那一首的
+                if part["md5"] in self.belongs and part is not before.get(part_id):
+                    self.belongs[part["md5"]].add(rows[SHEET_EDITIONS][part["edition_id"]]["piece_id"])
             self.sync()
         self.fail("選不完")
 

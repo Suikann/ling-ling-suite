@@ -20,7 +20,7 @@ from core.catalog_drive_bin import FOLDER, with_emptied
 from core.catalog_errors import CatalogError, CatalogErrorKind
 from core.catalog_models import DriveFile
 from core.catalog_renames import (
-    RenameTask, files_of, is_where_it_was, ours, plain_folder, refused_place, with_looked, with_names_tried,
+    RenameTask, files_of, is_where_it_was, ours, plain_folder, refused_place, renamed_inside, with_looked, with_names_tried,
 )
 from core.catalog_state import CatalogState
 from core.catalog_status import LackingScore, Why
@@ -327,7 +327,11 @@ class DriveRenames:
     def _came_from(service: CatalogService, state: CatalogState, part_id: str, folder_id: str) -> bool:
         """從別首移過來的一份，現在還在那首的這個資料夾裡；不是移過來的 part_id 是空字串"""
         folder = service.drive_file(folder_id) if part_id else None
-        return folder is not None and is_where_it_was(state, part_id, folder)
+        if folder is None or is_where_it_was(state, part_id, folder):
+            return folder is not None
+        home = renamed_inside(state, part_id, folder)
+        beside = service.contents_of([home], with_trashed=True)[home] if home else ()
+        return bool(home) and not any(each.is_folder and is_where_it_was(state, part_id, each) for each in beside)
 
     def _moved(self, service: CatalogService, file: DriveFile, before: str, folder_id: str) -> bool:
         """從 before 搬進一個資料夾；Drive 不讓搬時為 False。剛剛才被人刪掉、搬到別處的不必搬"""

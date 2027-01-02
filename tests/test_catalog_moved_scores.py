@@ -20,7 +20,7 @@ from core.cutting import SCORE_VOICE
 from core.models import Headcount
 from core.movement_folders import movement_folders
 from core.piece_info import InfoField
-from core.score_moves import Fate, copied_sheet, planned_moves
+from core.score_moves import Fate, copied_sheet, movable, planned_moves
 from services.catalog_sending import QUIET_SECONDS
 from services.file_service import FileService
 from services.score_actions import NotAsShown, ScoreNotHere
@@ -555,6 +555,47 @@ class TestOnDrive(MovedCase, GoogleCoreTestCase):
         self.assertEqual({name: file_id for name, (file_id, _path) in self.files(empty).items()}, {name: here[name][0] for name in at})
         self.assertEqual(self.drive_path(here["琵琶"][0]), at["琵琶"])
         self.assertEqual(os.path.dirname(self.drive_path(here["梆笛"][0])), os.path.dirname(at["梆笛"]))
+
+    def test_a_movement_folder_of_an_old_library_named_by_people_is_still_where_it_was(self):
+        """舊的泠靈建的樂章子資料夾，人改過名稱：沒有記過是哪一個、名稱也對不上，檔照樣跟著譜搬走；資料夾的名稱不動"""
+        file_id, folder_id, home = self.moved_out_of_an_old_movement(lambda _file_id, folder_id: self.google.drive.call(folder_id, "我的夏天"))
+        self.assertEqual(self.google.drive.file(file_id).parents, (home,))
+        self.assertEqual(self.google.drive.file(folder_id).name, "我的夏天")
+
+    def test_a_file_people_put_in_their_own_folder_inside_the_piece_stays_there(self):
+        """人在那一首的資料夾裡自己建了一個，把檔搬進去：樂章的子資料夾還在，看得出是人搬的，移到別首時不搬"""
+        def put_away(file_id: str, folder_id: str) -> None:
+            """自己建一個，跟樂章的子資料夾並排"""
+            made = self.google.drive.add_folder("我的夏天", self.google.drive.file(folder_id).parents[0])
+            self.google.drive.move(file_id, made)
+        file_id, _folder_id, _home = self.moved_out_of_an_old_movement(put_away)
+        self.assertTrue(self.drive_path(file_id).startswith("樂譜/四季（盧亮輝）/我的夏天/"))
+
+    def moved_out_of_an_old_movement(self, meanwhile) -> tuple:
+        """舊的泠靈放的一份，人在 Drive 上動過它的資料夾之後，移到剛建好的一首
+
+        Args:
+            meanwhile: 人做了什麼，收到那份檔與樂章的子資料夾
+
+        Returns:
+            （那份檔，原本的子資料夾，那首的資料夾）
+        """
+        suite = next(piece for piece in self.core.view.pieces if piece.title == "四季")
+        place = next(each.place for each in suite.places if each.movement and movable(self.core.view.at(each.place)))
+        row = movable(self.core.view.at(place))[0]
+        file_id = self.row_of(SHEET_PARTS, id=row.part_id)["drive_file_id"]
+        folder_id, = self.google.drive.file(file_id).parents
+        meanwhile(file_id, folder_id)
+        self.core.look()
+        self.settle()
+        piece_id = self.core.create_piece("雨夜花")
+        empty = self.core.view.piece(piece_id).place
+        self.core.move_scores(place, empty, planned_moves(
+            self.core.view.at(place), self.core.view.at(empty), [row.part_id], self.core.view.book,
+        ))
+        self.settle()
+        self.assertEqual([registered for registered, _path in self.files(empty).values()], [file_id])
+        return file_id, folder_id, self.row_of(SHEET_EDITIONS, id=self.core.view.at(empty).edition_id)["drive_folder_id"]
 
 
 if __name__ == "__main__":

@@ -51,6 +51,8 @@ _NAMED_BY = frozenset({
 })
 # 沒有登記了的檔，最多記幾個上次放在哪裡、叫什麼
 _LEFT_KEPT = 500
+# 沒有記過是哪一個的樂章的子資料夾，寫在「版本的資料夾/」後面：人可能改過它的名稱（renamed_inside）
+_UNNAMED = "*"
 
 
 @dataclass(frozen=True)
@@ -375,7 +377,8 @@ def _moved_away(before: CatalogState, state: CatalogState, changed: "_ChangedHan
     """登記的檔換到別的列的（移到別首、別的版本或別的樂章，core/score_moves.py）：檔要從哪幾個資料夾搬過來，原本那個版本的與它的樂章的
 
     只從這幾個搬：檔現在在別處的，是人搬去的。別的列也登記著同一個檔的不搬。還沒搬又移到另一首的，連同上一次的。以前的版本沒有記樂章的
-    子資料夾是哪一個，記的是「版本的資料夾/取過的名稱」與是哪個樂章的（movement_key）：之後改了編號，或樂章刪掉了，都認得出來。
+    子資料夾是哪一個，記的是「版本的資料夾/取過的名稱」與是哪個樂章的（movement_key）：之後改了編號，或樂章刪掉了，都認得出來。人改過那個
+    子資料夾的名稱的，由 renamed_inside 認。
 
     沒有哪一列登記它了的先記著（left_key），別處放回來、又登記在另一列時才接得上。
 
@@ -414,7 +417,7 @@ def _folders_of(state: CatalogState, part: Row) -> List[str]:
     movement = state.rows[SHEET_MOVEMENTS].get(part["movement_id"])
     if movement is not None and not (movement["id"] in inside and inside[movement["id"]].folder_id):
         key = movement_key(part["edition_id"], movement["id"])
-        folders += (key, *(f"{home}/{name}" for name in sorted(_names_of(state, key))))
+        folders += (key, *(f"{home}/{name}" for name in (*sorted(_names_of(state, key)), _UNNAMED)))
     return folders
 
 
@@ -435,6 +438,26 @@ def is_where_it_was(state: CatalogState, part_id: str, folder: DriveFile) -> boo
             folders |= {f"{edition['drive_folder_id']}/{name}" for name in _names_of(state, key)}
     name = plain_folder(movement_key("", ""), folder.name)
     return folder.id in folders or any(f"{parent}/{name}" in folders for parent in folder.parents)
+
+
+def renamed_inside(state: CatalogState, part_id: str, folder: DriveFile) -> str:
+    """移過來的一份現在在的資料夾，可能是原本那個樂章的子資料夾、人改過名稱（舊的泠靈建的，沒有記過是哪一個）：回傳裝它的版本的資料夾，
+    不可能時是空字串。那個版本裡還有叫泠靈取的名稱的（is_where_it_was），它就是人自己建的
+
+    Args:
+        state: 現在的內容
+        part_id: 哪一份
+        folder: 檔現在在的資料夾
+    """
+    noted = state.renaming.get(place_key(part_id), ())
+    known = {each for edition in state.rows[SHEET_EDITIONS].values() for each in _inside_ids(edition)} if noted else ()
+    return next((parent for parent in folder.parents if f"{parent}/{_UNNAMED}" in noted and folder.id not in known), "")
+
+
+def _inside_ids(edition: Row) -> Set[str]:
+    """一個版本記過的每個樂章的子資料夾，連同兩台各建了一個的"""
+    inside = movement_folders(edition).values() if edition[COLUMN] else ()
+    return {folder_id for each in inside for folder_id in (each.folder_id, *each.others)}
 
 
 def _names_of(state: CatalogState, key: NameKey) -> Set[str]:
