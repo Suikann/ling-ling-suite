@@ -502,6 +502,7 @@ class TestSigningIn(PublishWindowCase):
         self.open_publishing(window)
         self.officer.browser.stay_silent()
         self.click(window, "以 Discord 登入")
+        self.wait_for(lambda: self.officer.browser.opened, "打開瀏覽器")  # 在背後打開，還沒開就取消的不會開
 
         def finish():
             """不等了"""
