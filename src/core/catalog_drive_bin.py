@@ -27,7 +27,7 @@ from core.catalog_models import DriveFile
 from core.catalog_rows import Rows
 from core.catalog_scores import ScorePlace, known_by_file, same_scores, score_place, without_scores
 from core.catalog_state import CatalogState
-from core.catalog_strange_files import waits_for_answer, with_known_contents, with_question
+from core.catalog_strange_files import waiting_for_answer, with_known_contents, with_question
 from core.drive_name_keys import Kind, NameKey
 from core.movement_folders import COLUMN, live_folders, movement_folders, without_drive_folder
 
@@ -246,10 +246,10 @@ def bin_tasks(state: CatalogState, base: Optional[Rows]) -> List[BinTask]:
     for conflict in state.conflicts:
         held |= _registered({SHEET_PARTS: {}, SHEET_EDITIONS: {}, SHEET_MOVEMENTS: state.rows[SHEET_MOVEMENTS], **conflict.theirs})
     parts = {part["drive_file_id"]: part_id for part_id, part in state.rows[SHEET_PARTS].items() if part["drive_file_id"]}
+    asked = waiting_for_answer(state, {item.key for item in waiting if not item.is_folder})
     tasks = [
         BinTask(item, item.key in used, score_place(state.rows, state.locale, parts[item.key]) if item.key in parts else None)
-        for item in waiting if item.key in used
-        or item.key not in held and not state.sent and not (not item.is_folder and waits_for_answer(state, item.key))
+        for item in waiting if item.key in used or item.key not in held and item.key not in asked and not state.sent
     ]
     files = [task for task in tasks if not task.is_folder]
     waits = any(not item.is_folder for item in waiting)
