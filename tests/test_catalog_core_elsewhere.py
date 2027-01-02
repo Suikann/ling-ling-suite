@@ -28,6 +28,8 @@ from services.google_link import Remote
 from tests.catalog_core_case import GoogleCoreTestCase
 from tests.synthetic_pdfs import numbered_pdf
 
+# 兩邊都放了總譜、要選一份時，兩邊各寫什麼
+BOTH_SCORES = ["這台電腦放的譜", "別處放的譜"]
 # 移除時，譜的檔會怎樣
 TRASHED = "檔案進 Drive 垃圾桶，留 30 天"
 
@@ -1950,6 +1952,8 @@ class TestBothPutAScore(ElsewhereTestCase):
                     self.look(there)
                     self.look()
                 item, = self.here.elsewhere.to_choose
+                if not answers_at_once:
+                    self.assertEqual([said(each.value) for each in item.options], BOTH_SCORES)
                 self.here.choose(item, 0 if keeps else 1)
                 self.jobs.advance(60)
                 for item in self.here.elsewhere.to_choose:  # 選了「刪掉」之後，跟放對的那一份還是同一處
@@ -1957,6 +1961,28 @@ class TestBothPutAScore(ElsewhereTestCase):
                 self.all_settled(piece, mine if keeps else theirs, self.here, there)
                 if not keeps:
                     self.assertIn(mine, self.found_in_list(self.here))
+
+    def test_one_replaced_while_another_computer_put_it_again_is_asked_about_once(self):
+        """同上，先送的是刪掉又放的那一台：換了錯的那一份的這台看到那裡換了另一列，問的也是兩份譜，不是總譜要不要留"""
+        for keeps in (True, False):
+            with self.subTest(keeps=keeps):
+                self.doCleanups()
+                self.setUp()
+                there, piece = self.started("那台"), self.without_score()
+                self.put(there, piece, "放錯的")
+                self.jobs.advance(60)
+                self.look()
+                mine = self.put(self.here, piece, "這台的")
+                there.undo()
+                theirs = self.put(there, piece, "放對的")
+                self.look(there)
+                self.look()
+                asked = [(core, item) for core in (self.here, there) for item in core.elsewhere.to_choose]
+                (core, item), = asked
+                self.assertEqual([said(each.value) for each in item.options], BOTH_SCORES)
+                is_here = core is self.here
+                core.choose(item, 0 if keeps == is_here else 1)
+                self.all_settled(piece, mine if keeps else theirs, self.here, there)
 
     def test_taking_back_a_deleted_one_replaces_the_one_put_since(self):
         piece = self.without_score()
@@ -2048,6 +2074,9 @@ class TestBothPutAScore(ElsewhereTestCase):
         self.all_settled(piece, kept, self.here, there)
         for core in (self.here, there):
             self.assertIn(left, self.found_in_list(core))
+        # 拿掉那一列的這台算換掉的，在「以前的譜」；那台是從 Google 收進來的，只在「刪掉和換掉的」
+        old = [core.old_scores(core.view.piece(piece.id).score.part_id) for core in (self.here, there)]
+        self.assertEqual([[each.md5 for entry in entries for each in entry.scores] for entries in old], [[left], []])
 
     def test_what_this_computer_did_to_it_can_still_be_undone_and_taken_back(self):
         """換過一次、還沒讀到那台的：換掉的那一份拿得回來，復原也還是動這一份"""

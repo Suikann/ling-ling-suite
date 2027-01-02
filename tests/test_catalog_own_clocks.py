@@ -120,6 +120,27 @@ class TestPutBackOnDrive(OwnClocksCase):
                     self.sync(core, seconds=120)
                 self.assertEqual(self.scores(), [first if use_theirs else second] * 4)
 
+    def test_the_sheet_is_right_even_if_both_are_closed_right_after_choosing(self):
+        """同上，兩台接著選好、送完就關掉，沒有再開：後選的那台還當 Drive 上一直是那一份，送的那一次照樣把試算表寫對"""
+        third = self.started("第三台")
+        self.replace_score(self.there, self.voice.part_id, self.score("那台的"))
+        self.there.add_voice(self.piece.id, "", "中胡")
+        theirs = self.replace_score(third, self.voice.part_id, self.score("第三台的"))
+        self.clock(third).finish()
+        third.remove_piece(self.piece.id)
+        everyone = (self.here, self.there, third)
+        for core in everyone:
+            core.start()
+        self.sync(*everyone, *everyone, seconds=12)
+        for core in (third, self.there):
+            for asked in core.elsewhere.to_choose:
+                core.choose(asked, 1)
+                self.later(core, 5)  # 送完了，還沒到再看一次的時候
+            core.stop()
+        self.assertEqual(self.scores()[1:], [theirs] * 3)
+        self.sync(self.here)
+        self.assertEqual(self.scores()[0], theirs)
+
 
 class TestTakenOutAgain(OwnClocksCase):
     """那台丟掉的檔，這台還不知道就從垃圾桶拿回來：之後沒有人要了，也還有人丟"""

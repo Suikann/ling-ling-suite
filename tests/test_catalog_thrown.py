@@ -901,6 +901,7 @@ class TestOnDrive(ThrownCase, GoogleCoreTestCase):
                 self.jobs.advance(60)
                 self.assertFalse(self.google.drive.is_trashed(file_id))
                 asked, = self.core.elsewhere.to_choose
+                self.assertEqual(self.file_of(voice.part_id), file_id)  # 選好之前試算表不動，別台才不會跟著不見
                 self.core.choose(asked, 1)
                 self.jobs.advance(60)
                 now = next(each for each in self.core.view.piece(self.piece.id).voices if each.part_id == voice.part_id)
